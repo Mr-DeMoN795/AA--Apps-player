@@ -1,0 +1,6 @@
+{
+  "name": "AutoStage",
+  "description": "Android Auto virtual display launcher, interactive app mirror, and Bluetooth media bridge.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

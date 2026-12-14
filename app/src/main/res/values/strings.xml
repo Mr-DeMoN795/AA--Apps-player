@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">AutoStage</string>
+    <string name="car_app_label">AutoStage</string>
+    <string name="accessibility_service_label">AutoStage Virtual Touch</string>
+    <string name="accessibility_service_description">Allows AutoStage to forward tap, scroll, swipe, and navigation gestures from your Android Auto car screen to apps running inside the virtual stage.</string>
+    <string name="notification_channel_mirror_name">Virtual Display Stream</string>
+    <string name="notification_channel_mirror_desc">Active while streaming the virtual phone environment to Android Auto.</string>
+    <string name="notification_channel_media_name">Car Media Bridge</string>
+    <string name="notification_channel_media_desc">Bluetooth audio and video playback controls for Android Auto.</string>
+</resources>
