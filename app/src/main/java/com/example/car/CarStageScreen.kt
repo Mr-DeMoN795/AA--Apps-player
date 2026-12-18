@@ -1,5 +1,6 @@
 package com.example.car
 
+import android.graphics.Bitmap
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
@@ -14,75 +15,76 @@ import com.example.R
 import com.example.data.CarStageMode
 import com.example.virtualstage.StageCommand
 import com.example.virtualstage.VirtualStageBus
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class CarStageScreen(carContext: CarContext) : Screen(carContext) {
 
+  private val transparentActionIcon: CarIcon by lazy {
+    val bmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+    CarIcon.Builder(IconCompat.createWithBitmap(bmp)).build()
+  }
+
   init {
     lifecycleScope.launch {
-      VirtualStageBus.displayState.collect { invalidate() }
+      VirtualStageBus.displayState
+        .map { it.stageMode to it.isProjectionRunning }
+        .distinctUntilChanged()
+        .drop(1)
+        .collect { invalidate() }
     }
   }
 
   override fun onGetTemplate(): Template {
     val state = VirtualStageBus.displayState.value
-    val isMirror = state.stageMode == CarStageMode.LIVE_MIRROR
+    val isMirror = state.stageMode == CarStageMode.LIVE_MIRROR && state.isProjectionRunning
 
-    val mirrorAction =
-      Action.Builder()
-        .setTitle(if (isMirror) "Desktop" else "Mirror")
-        .setBackgroundColor(if (isMirror) CarColor.GREEN else CarColor.PRIMARY)
-        .setOnClickListener { VirtualStageBus.emitCommand(StageCommand.ToggleStageMode) }
+    val mapActionStrip = ActionStrip.Builder().addAction(Action.PAN).build()
+
+    if (isMirror) {
+      // NavigationTemplate requires a non-empty ActionStrip; use a 1x1 transparent icon
+      // so no custom menu button blocks the mirrored view while SurfaceCallback stays active.
+      val hiddenActionStrip =
+        ActionStrip.Builder()
+          .addAction(
+            Action.Builder()
+              .setIcon(transparentActionIcon)
+              .setOnClickListener { }
+              .build()
+          )
+          .build()
+
+      return NavigationTemplate.Builder()
+        .setActionStrip(hiddenActionStrip)
+        .setMapActionStrip(mapActionStrip)
         .build()
+    }
 
-    val appsAction =
-      Action.Builder()
-        .setTitle("Apps")
-        .setOnClickListener { screenManager.push(CarAppPickerScreen(carContext)) }
-        .build()
+    val mediaIcon =
+      CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_car_media)).build()
 
-    val mediaAction =
-      Action.Builder()
-        .setTitle("Media")
-        .setOnClickListener { screenManager.push(CarMediaControlScreen(carContext)) }
-        .build()
-
-    val actionStrip =
+    val desktopActionStrip =
       ActionStrip.Builder()
-        .addAction(appsAction)
-        .addAction(mediaAction)
-        .addAction(mirrorAction)
-        .build()
-
-    val backIcon =
-      CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_car_attribution))
-        .build()
-
-    val mapActionStrip =
-      ActionStrip.Builder()
-        .addAction(Action.PAN)
         .addAction(
           Action.Builder()
-            .setTitle("Back")
-            .setOnClickListener { VirtualStageBus.emitCommand(StageCommand.VirtualBack) }
+            .setIcon(mediaIcon)
+            .setOnClickListener { screenManager.push(CarMediaControlScreen(carContext)) }
             .build()
         )
         .addAction(
           Action.Builder()
-            .setTitle("Home")
-            .setOnClickListener { VirtualStageBus.emitCommand(StageCommand.VirtualHome) }
-            .build()
-        )
-        .addAction(
-          Action.Builder()
-            .setIcon(backIcon)
-            .setOnClickListener { screenManager.push(CarAppPickerScreen(carContext)) }
+            .setTitle("Mirror")
+            .setFlags(Action.FLAG_PRIMARY)
+            .setBackgroundColor(CarColor.PRIMARY)
+            .setOnClickListener { VirtualStageBus.emitCommand(StageCommand.ToggleStageMode) }
             .build()
         )
         .build()
 
     return NavigationTemplate.Builder()
-      .setActionStrip(actionStrip)
+      .setActionStrip(desktopActionStrip)
       .setMapActionStrip(mapActionStrip)
       .build()
   }

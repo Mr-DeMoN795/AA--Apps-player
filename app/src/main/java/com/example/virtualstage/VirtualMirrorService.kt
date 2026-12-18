@@ -1,7 +1,5 @@
 package com.example.virtualstage
 
-import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -10,14 +8,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioPlaybackCaptureConfiguration
-import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -34,23 +27,11 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.CarStageMode
 import com.example.data.DisplayPreset
-import kotlin.math.log10
-import kotlin.math.sqrt
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 class VirtualMirrorService : Service() {
 
-  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var mediaProjection: MediaProjection? = null
   private var virtualDisplay: VirtualDisplay? = null
-  private var audioCaptureJob: Job? = null
-  private var activeTargetSurface: Surface? = null
   private var currentWidth = 1280
   private var currentHeight = 720
   private var currentDpi = 200
@@ -62,16 +43,18 @@ class VirtualMirrorService : Service() {
       }
 
       override fun onCapturedContentResize(width: Int, height: Int) {
-        if (width > 0 && height > 0) {
+        val carState = VirtualStageBus.displayState.value
+        if (carState.carSurfaceWidth > 0 && carState.carSurfaceHeight > 0) {
+          return
+        }
+        if (width > 0 && height > 0 && (width != currentWidth || height != currentHeight)) {
           currentWidth = width
           currentHeight = height
           virtualDisplay?.resize(width, height, currentDpi)
         }
       }
 
-      override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
-        // State can be observed if needed for UI optimization
-      }
+      override fun onCapturedContentVisibilityChanged(isVisible: Boolean) = Unit
     }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -83,6 +66,9 @@ class VirtualMirrorService : Service() {
       if (VirtualStageBus.displayState.value.stageMode == CarStageMode.LIVE_MIRROR) {
         attachTargetSurface(surface, w, h, dpi)
       }
+    }
+    VirtualStageBus.onDetachMirrorSurface = {
+      virtualDisplay?.surface = null
     }
   }
 
@@ -100,6 +86,8 @@ class VirtualMirrorService : Service() {
           } else {
             @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_RESULT_DATA)
           }
+        val launchPkg = intent.getStringExtra(EXTRA_LAUNCH_PACKAGE)
+        val launchLabel = intent.getStringExtra(EXTRA_LAUNCH_LABEL)
 
         if (resultCode != Activity.RESULT_OK || resultData == null) {
           stopSelf()
@@ -107,7 +95,7 @@ class VirtualMirrorService : Service() {
         }
 
         startForegroundSafely()
-        initializeProjection(resultCode, resultData)
+        initializeProjection(resultCode, resultData, launchPkg, launchLabel)
       }
     }
     return START_STICKY
@@ -127,11 +115,18 @@ class VirtualMirrorService : Service() {
     }
   }
 
-  private fun initializeProjection(resultCode: Int, data: Intent) {
+  private fun initializeProjection(
+    resultCode: Int,
+    data: Intent,
+    launchPackage: String?,
+    launchLabel: String?,
+  ) {
     val projectionManager =
       getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
     mediaProjection?.unregisterCallback(projectionCallback)
     mediaProjection?.stop()
+    virtualDisplay?.release()
+    virtualDisplay = null
 
     val projection = projectionManager.getMediaProjection(resultCode, data)
     if (projection == null) {
@@ -144,15 +139,24 @@ class VirtualMirrorService : Service() {
     val preset = VirtualStageBus.displayState.value.displayPreset
     val (fallbackW, fallbackH, fallbackDpi) = resolveMetrics(preset)
     val carState = VirtualStageBus.displayState.value
-    val targetSurface = VirtualStageBus.carSurface ?: previewSurface
 
     currentWidth = if (carState.carSurfaceWidth > 0) carState.carSurfaceWidth else fallbackW
     currentHeight = if (carState.carSurfaceHeight > 0) carState.carSurfaceHeight else fallbackH
     currentDpi = if (carState.carSurfaceDpi > 0) carState.carSurfaceDpi else fallbackDpi
 
-    createOrUpdateVirtualDisplay(targetSurface, currentWidth, currentHeight, currentDpi)
     VirtualStageBus.setProjectionRunning(true)
-    startAudioLevelCaptureIfPermitted(projection)
+    VirtualStageBus.emitCommand(StageCommand.SetStageMode(CarStageMode.LIVE_MIRROR))
+
+    val targetSurface = VirtualStageBus.carSurface ?: previewSurface
+    createOrUpdateVirtualDisplay(targetSurface, currentWidth, currentHeight, currentDpi)
+
+    if (!launchPackage.isNullOrBlank()) {
+      AppLaunchHelper.launchAppForVirtualStage(
+        this,
+        launchPackage,
+        launchLabel ?: launchPackage,
+      )
+    }
   }
 
   fun attachTargetSurface(surface: Surface?, width: Int, height: Int, dpi: Int) {
@@ -175,9 +179,9 @@ class VirtualMirrorService : Service() {
     dpi: Int,
   ) {
     val projection = mediaProjection ?: return
-    val safeW = width.coerceAtLeast(320)
-    val safeH = height.coerceAtLeast(240)
-    val safeDpi = dpi.coerceIn(120, 480)
+    val safeW = width.coerceIn(480, 2560)
+    val safeH = height.coerceIn(360, 1440)
+    val safeDpi = dpi.coerceIn(160, 480)
 
     if (virtualDisplay == null) {
       virtualDisplay =
@@ -193,78 +197,8 @@ class VirtualMirrorService : Service() {
         )
     } else {
       virtualDisplay?.resize(safeW, safeH, safeDpi)
-      if (activeTargetSurface !== surface) {
-        virtualDisplay?.surface = surface
-      }
+      virtualDisplay?.surface = surface
     }
-    activeTargetSurface = surface
-  }
-
-  @SuppressLint("MissingPermission")
-  private fun startAudioLevelCaptureIfPermitted(projection: MediaProjection) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-    val hasRecordAudio =
-      ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-        PackageManager.PERMISSION_GRANTED
-    if (!hasRecordAudio) return
-
-    audioCaptureJob?.cancel()
-    audioCaptureJob =
-      serviceScope.launch(Dispatchers.IO) {
-        var recorder: AudioRecord? = null
-        try {
-          val captureConfig =
-            AudioPlaybackCaptureConfiguration.Builder(projection)
-              .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-              .addMatchingUsage(AudioAttributes.USAGE_GAME)
-              .build()
-
-          val sampleRate = 44100
-          val format =
-            AudioFormat.Builder()
-              .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-              .setSampleRate(sampleRate)
-              .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-              .build()
-
-          val minBuffer =
-            AudioRecord.getMinBufferSize(
-              sampleRate,
-              AudioFormat.CHANNEL_IN_MONO,
-              AudioFormat.ENCODING_PCM_16BIT,
-            )
-          recorder =
-            AudioRecord.Builder()
-              .setAudioFormat(format)
-              .setBufferSizeInBytes(minBuffer.coerceAtLeast(2048))
-              .setAudioPlaybackCaptureConfig(captureConfig)
-              .build()
-
-          if (recorder.state != AudioRecord.STATE_INITIALIZED) return@launch
-          recorder.startRecording()
-          val buffer = ShortArray(1024)
-          while (isActive) {
-            val read = recorder.read(buffer, 0, buffer.size)
-            if (read > 0) {
-              var sumSq = 0.0
-              for (i in 0 until read) {
-                val sample = buffer[i].toDouble()
-                sumSq += sample * sample
-              }
-              val rms = sqrt(sumSq / read)
-              val normalized = if (rms > 1.0) (log10(rms / 32768.0) + 3.0f) / 3.0f else 0f
-              VirtualStageBus.setAudioLevelDb(normalized.toFloat().coerceIn(0f, 1f))
-            }
-          }
-        } catch (_: Exception) {
-          VirtualStageBus.setAudioLevelDb(0f)
-        } finally {
-          try {
-            recorder?.stop()
-          } catch (_: Exception) {}
-          recorder?.release()
-        }
-      }
   }
 
   private fun resolveMetrics(preset: DisplayPreset): Triple<Int, Int, Int> {
@@ -274,21 +208,18 @@ class VirtualMirrorService : Service() {
     val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       val bounds = wm.maximumWindowMetrics.bounds
-      Triple(bounds.width().coerceAtMost(1920), bounds.height().coerceAtMost(1080), 213)
+      Triple(bounds.width().coerceIn(1280, 2560), bounds.height().coerceIn(720, 1440), 240)
     } else {
       val metrics = DisplayMetrics()
       @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(metrics)
-      Triple(metrics.widthPixels.coerceAtMost(1920), metrics.heightPixels.coerceAtMost(1080), 213)
+      Triple(metrics.widthPixels.coerceIn(1280, 2560), metrics.heightPixels.coerceIn(720, 1440), 240)
     }
   }
 
   private fun stopMirroringInternal() {
-    audioCaptureJob?.cancel()
-    audioCaptureJob = null
     VirtualStageBus.setAudioLevelDb(0f)
     virtualDisplay?.release()
     virtualDisplay = null
-    activeTargetSurface = null
     mediaProjection?.unregisterCallback(projectionCallback)
     mediaProjection?.stop()
     mediaProjection = null
@@ -299,8 +230,8 @@ class VirtualMirrorService : Service() {
 
   override fun onDestroy() {
     VirtualStageBus.onCarSurfaceChanged = null
+    VirtualStageBus.onDetachMirrorSurface = null
     stopMirroringInternal()
-    serviceScope.cancel()
     super.onDestroy()
   }
 
@@ -348,17 +279,29 @@ class VirtualMirrorService : Service() {
     const val ACTION_STOP = "com.example.virtualstage.ACTION_STOP"
     const val EXTRA_RESULT_CODE = "extra_result_code"
     const val EXTRA_RESULT_DATA = "extra_result_data"
+    const val EXTRA_LAUNCH_PACKAGE = "extra_launch_package"
+    const val EXTRA_LAUNCH_LABEL = "extra_launch_label"
     private const val CHANNEL_ID = "autostage_mirror_channel"
     private const val NOTIFICATION_ID = 4201
 
     @Volatile var previewSurface: Surface? = null
 
-    fun start(context: Context, resultCode: Int, data: Intent) {
+    fun start(
+      context: Context,
+      resultCode: Int,
+      data: Intent,
+      launchPackage: String? = null,
+      launchLabel: String? = null,
+    ) {
       val intent =
         Intent(context, VirtualMirrorService::class.java).apply {
           action = ACTION_START
           putExtra(EXTRA_RESULT_CODE, resultCode)
           putExtra(EXTRA_RESULT_DATA, data)
+          if (!launchPackage.isNullOrBlank()) {
+            putExtra(EXTRA_LAUNCH_PACKAGE, launchPackage)
+            putExtra(EXTRA_LAUNCH_LABEL, launchLabel ?: launchPackage)
+          }
         }
       ContextCompat.startForegroundService(context, intent)
     }

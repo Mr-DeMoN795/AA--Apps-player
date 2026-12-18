@@ -56,7 +56,7 @@ fun BluetoothAndDisplaySettingsScreen(
   onSelectPreset: (DisplayPreset) -> Unit,
   onToggleAudioFocusLock: (Boolean) -> Unit,
   onToggleAutoMirror: (Boolean) -> Unit,
-  onToggleFloatingNav: (Boolean) -> Unit,
+  onToggleForceLandscape: (Boolean) -> Unit,
   onOpenBluetoothSettings: () -> Unit,
   onOpenAccessibilitySettings: () -> Unit,
   modifier: Modifier = Modifier,
@@ -167,11 +167,11 @@ fun BluetoothAndDisplaySettingsScreen(
             )
 
             SettingSwitchRow(
-              title = "Car Floating Navigation Strip",
-              subtitle = "Keep Back, Home & App Picker buttons accessible on Android Auto",
-              checked = preferences.showFloatingCarNav,
-              testTag = "switch_floating_car_nav",
-              onCheckedChange = onToggleFloatingNav,
+              title = "Auto Landscape on Virtual Stage",
+              subtitle = "Switch apps sideways to fill the wide car screen clearly while mirroring (requires Virtual Touch)",
+              checked = preferences.forceLandscapeWhileMirroring,
+              testTag = "switch_force_landscape_mirror",
+              onCheckedChange = onToggleForceLandscape,
             )
           }
         }

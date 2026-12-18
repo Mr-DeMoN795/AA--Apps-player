@@ -97,6 +97,7 @@ class CarMediaControlScreen(carContext: CarContext) : Screen(carContext) {
         .addAction(
           Action.Builder()
             .setTitle(if (isPlaying) "Pause" else "Play")
+            .setFlags(Action.FLAG_PRIMARY)
             .setBackgroundColor(CarColor.PRIMARY)
             .setOnClickListener {
               controller?.let {

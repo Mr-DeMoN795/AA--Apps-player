@@ -25,7 +25,7 @@ class BluetoothAudioRouter(private val context: Context) {
     context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
 
   private var focusRequest: AudioFocusRequest? = null
-  private var isFocusLocked = true
+  private var isFocusLocked = false
 
   private val deviceCallback =
     object : AudioDeviceCallback() {

@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -22,11 +23,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -61,7 +60,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.PhoneAppInfo
 import com.example.ui.AppTab
 import com.example.ui.AutoStageViewModel
-import com.example.ui.screens.AppStageLauncherScreen
 import com.example.ui.screens.BluetoothAndDisplaySettingsScreen
 import com.example.ui.screens.CockpitDashboardScreen
 import com.example.ui.screens.MediaDeckScreen
@@ -74,22 +72,60 @@ import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+  private var promptRequestState by mutableStateOf<Triple<Boolean, String?, String?>>(Triple(false, null, null))
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
     )
+    updatePromptFromIntent(intent)
     setContent {
       AutoStageTheme {
-        AutoStageApp()
+        val (shouldPrompt, pkg, label) = promptRequestState
+        AutoStageApp(
+          promptProjectionPackage = pkg,
+          promptProjectionLabel = label,
+          shouldPromptProjection = shouldPrompt,
+          onPromptHandled = { promptRequestState = Triple(false, null, null) },
+        )
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    updatePromptFromIntent(intent)
+  }
+
+  private fun updatePromptFromIntent(intent: Intent?) {
+    if (intent?.getBooleanExtra(EXTRA_PROMPT_PROJECTION, false) == true) {
+      promptRequestState =
+        Triple(
+          true,
+          intent.getStringExtra(EXTRA_LAUNCH_PACKAGE),
+          intent.getStringExtra(EXTRA_LAUNCH_LABEL),
+        )
+    }
+  }
+
+  companion object {
+    const val EXTRA_PROMPT_PROJECTION = "extra_prompt_projection"
+    const val EXTRA_LAUNCH_PACKAGE = "extra_launch_package"
+    const val EXTRA_LAUNCH_LABEL = "extra_launch_label"
   }
 }
 
 @Composable
-fun AutoStageApp(viewModel: AutoStageViewModel = viewModel()) {
+fun AutoStageApp(
+  viewModel: AutoStageViewModel = viewModel(),
+  promptProjectionPackage: String? = null,
+  promptProjectionLabel: String? = null,
+  shouldPromptProjection: Boolean = false,
+  onPromptHandled: () -> Unit = {},
+) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val scope = rememberCoroutineScope()
@@ -99,9 +135,6 @@ fun AutoStageApp(viewModel: AutoStageViewModel = viewModel()) {
   val displayState by viewModel.displayState.collectAsStateWithLifecycle()
   val bluetoothState by viewModel.bluetoothState.collectAsStateWithLifecycle()
   val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-  val filteredApps by viewModel.filteredApps.collectAsStateWithLifecycle()
-  val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-  val appFilter by viewModel.appFilter.collectAsStateWithLifecycle()
   val mediaUiState by viewModel.mediaUiState.collectAsStateWithLifecycle()
   val mediaController by viewModel.mediaControllerFlow.collectAsStateWithLifecycle()
 
@@ -134,17 +167,39 @@ fun AutoStageApp(viewModel: AutoStageViewModel = viewModel()) {
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
       val data = result.data
       if (result.resultCode == Activity.RESULT_OK && data != null) {
-        viewModel.startProjection(result.resultCode, data)
-        pendingAppToLaunch?.let { app ->
-          viewModel.launchPendingOrDirect(app.packageName, app.label)
-          pendingAppToLaunch = null
-        }
+        val pending = pendingAppToLaunch
+        pendingAppToLaunch = null
+        viewModel.startProjection(
+          resultCode = result.resultCode,
+          data = data,
+          launchPackage = pending?.packageName,
+          launchLabel = pending?.label,
+        )
         scope.launch { snackbarHostState.showSnackbar("Virtual Display Stage started") }
       } else {
         pendingAppToLaunch = null
         scope.launch { snackbarHostState.showSnackbar("Screen projection permission cancelled") }
       }
     }
+
+  androidx.compose.runtime.LaunchedEffect(shouldPromptProjection, promptProjectionPackage) {
+    if (shouldPromptProjection) {
+      onPromptHandled()
+      if (!displayState.isProjectionRunning) {
+        if (!promptProjectionPackage.isNullOrBlank()) {
+          pendingAppToLaunch =
+            PhoneAppInfo(
+              packageName = promptProjectionPackage,
+              activityName = "",
+              label = promptProjectionLabel ?: promptProjectionPackage,
+              icon = null,
+              hasNativeCarSupport = false,
+            )
+        }
+        projectionLauncher.launch(viewModel.createScreenCaptureIntent())
+      }
+    }
+  }
 
   val notificationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -297,25 +352,6 @@ fun AutoStageApp(viewModel: AutoStageViewModel = viewModel()) {
               onVirtualBack = viewModel::dispatchVirtualBack,
               onVirtualHome = viewModel::dispatchVirtualHome,
               onVirtualRecents = viewModel::dispatchVirtualRecents,
-              onNavigateToApps = { viewModel.selectTab(AppTab.APPS) },
-            )
-
-          AppTab.APPS ->
-            AppStageLauncherScreen(
-              apps = filteredApps,
-              searchQuery = searchQuery,
-              selectedFilter = appFilter,
-              activePackage = displayState.activeAppPackage,
-              onSearchQueryChange = viewModel::updateSearchQuery,
-              onSelectFilter = viewModel::setAppFilter,
-              onRefreshApps = viewModel::refreshInstalledApps,
-              onTogglePin = viewModel::togglePinApp,
-              onLaunchApp = { app ->
-                viewModel.launchPhoneApp(app) {
-                  pendingAppToLaunch = app
-                  projectionLauncher.launch(viewModel.createScreenCaptureIntent())
-                }
-              },
             )
 
           AppTab.MEDIA ->
@@ -344,7 +380,7 @@ fun AutoStageApp(viewModel: AutoStageViewModel = viewModel()) {
               onSelectPreset = viewModel::setDisplayPreset,
               onToggleAudioFocusLock = viewModel::setAudioFocusLock,
               onToggleAutoMirror = viewModel::setAutoMirrorOnLaunch,
-              onToggleFloatingNav = viewModel::setShowFloatingCarNav,
+              onToggleForceLandscape = viewModel::setForceLandscapeWhileMirroring,
               onOpenBluetoothSettings = viewModel::openBluetoothSettings,
               onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
             )
@@ -357,7 +393,6 @@ fun AutoStageApp(viewModel: AutoStageViewModel = viewModel()) {
 private fun tabIcon(tab: AppTab, selected: Boolean) =
   when (tab) {
     AppTab.COCKPIT -> if (selected) Icons.Rounded.DirectionsCar else Icons.Outlined.DirectionsCar
-    AppTab.APPS -> if (selected) Icons.Rounded.Apps else Icons.Outlined.Apps
     AppTab.MEDIA -> if (selected) Icons.Rounded.PlayCircle else Icons.Outlined.PlayCircle
     AppTab.SETTINGS -> if (selected) Icons.Rounded.Bluetooth else Icons.Outlined.Bluetooth
   }

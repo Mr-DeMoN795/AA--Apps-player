@@ -17,9 +17,9 @@ private val Context.stageDataStore: DataStore<Preferences> by
 data class StagePreferences(
   val pinnedPackages: Set<String> = emptySet(),
   val displayPreset: DisplayPreset = DisplayPreset.AUTO_ADAPTIVE,
-  val audioFocusLock: Boolean = true,
+  val audioFocusLock: Boolean = false,
   val autoMirrorOnAppLaunch: Boolean = true,
-  val showFloatingCarNav: Boolean = true,
+  val forceLandscapeWhileMirroring: Boolean = true,
   val lastMediaUri: String? = null,
   val lastMediaTitle: String? = null,
   val lastMediaIsVideo: Boolean = false,
@@ -32,7 +32,7 @@ class StagePreferencesRepository(private val context: Context) {
     val DISPLAY_PRESET = stringPreferencesKey("display_preset")
     val AUDIO_FOCUS_LOCK = booleanPreferencesKey("audio_focus_lock")
     val AUTO_MIRROR_ON_LAUNCH = booleanPreferencesKey("auto_mirror_on_launch")
-    val SHOW_FLOATING_CAR_NAV = booleanPreferencesKey("show_floating_car_nav")
+    val FORCE_LANDSCAPE_MIRROR = booleanPreferencesKey("force_landscape_mirror")
     val LAST_MEDIA_URI = stringPreferencesKey("last_media_uri")
     val LAST_MEDIA_TITLE = stringPreferencesKey("last_media_title")
     val LAST_MEDIA_IS_VIDEO = booleanPreferencesKey("last_media_is_video")
@@ -46,9 +46,9 @@ class StagePreferencesRepository(private val context: Context) {
       StagePreferences(
         pinnedPackages = prefs[Keys.PINNED_PACKAGES] ?: emptySet(),
         displayPreset = preset,
-        audioFocusLock = prefs[Keys.AUDIO_FOCUS_LOCK] ?: true,
+        audioFocusLock = prefs[Keys.AUDIO_FOCUS_LOCK] ?: false,
         autoMirrorOnAppLaunch = prefs[Keys.AUTO_MIRROR_ON_LAUNCH] ?: true,
-        showFloatingCarNav = prefs[Keys.SHOW_FLOATING_CAR_NAV] ?: true,
+        forceLandscapeWhileMirroring = prefs[Keys.FORCE_LANDSCAPE_MIRROR] ?: true,
         lastMediaUri = prefs[Keys.LAST_MEDIA_URI],
         lastMediaTitle = prefs[Keys.LAST_MEDIA_TITLE],
         lastMediaIsVideo = prefs[Keys.LAST_MEDIA_IS_VIDEO] ?: false,
@@ -77,8 +77,8 @@ class StagePreferencesRepository(private val context: Context) {
     context.stageDataStore.edit { prefs -> prefs[Keys.AUTO_MIRROR_ON_LAUNCH] = enabled }
   }
 
-  suspend fun setShowFloatingCarNav(enabled: Boolean) {
-    context.stageDataStore.edit { prefs -> prefs[Keys.SHOW_FLOATING_CAR_NAV] = enabled }
+  suspend fun setForceLandscapeWhileMirroring(enabled: Boolean) {
+    context.stageDataStore.edit { prefs -> prefs[Keys.FORCE_LANDSCAPE_MIRROR] = enabled }
   }
 
   suspend fun saveLastMedia(uri: String, title: String, isVideo: Boolean) {

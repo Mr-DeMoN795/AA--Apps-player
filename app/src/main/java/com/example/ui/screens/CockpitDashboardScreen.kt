@@ -93,7 +93,6 @@ fun CockpitDashboardScreen(
   onVirtualBack: () -> Unit,
   onVirtualHome: () -> Unit,
   onVirtualRecents: () -> Unit,
-  onNavigateToApps: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -108,7 +107,6 @@ fun CockpitDashboardScreen(
           displayState = displayState,
           bluetoothState = bluetoothState,
           onToggleProjection = onToggleProjection,
-          onNavigateToApps = onNavigateToApps,
         )
       }
 
@@ -157,7 +155,6 @@ private fun HeroCockpitCard(
   displayState: VirtualDisplayState,
   bluetoothState: BluetoothRouteState,
   onToggleProjection: () -> Unit,
-  onNavigateToApps: () -> Unit,
 ) {
   val statusColor by
     animateColorAsState(
@@ -310,44 +307,29 @@ private fun HeroCockpitCard(
           }
         }
 
-        // Primary CTAs
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        // Primary CTA
+        Button(
+          onClick = onToggleProjection,
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("toggle_projection_button"),
+          shape = RoundedCornerShape(14.dp),
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor =
+                if (displayState.isProjectionRunning) AlertRose else ElectricCyan,
+              contentColor = if (displayState.isProjectionRunning) Color.White else CockpitVoid,
+            ),
         ) {
-          Button(
-            onClick = onToggleProjection,
-            modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("toggle_projection_button"),
-            shape = RoundedCornerShape(14.dp),
-            colors =
-              ButtonDefaults.buttonColors(
-                containerColor =
-                  if (displayState.isProjectionRunning) AlertRose else ElectricCyan,
-                contentColor = if (displayState.isProjectionRunning) Color.White else CockpitVoid,
-              ),
-          ) {
-            Icon(
-              imageVector =
-                if (displayState.isProjectionRunning) Icons.Rounded.StopCircle
-                else Icons.Rounded.PlayCircle,
-              contentDescription = null,
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = if (displayState.isProjectionRunning) "Stop Virtual Stage" else "Start Virtual Stage",
-              style = MaterialTheme.typography.labelLarge,
-            )
-          }
-
-          FilledTonalButton(
-            onClick = onNavigateToApps,
-            modifier = Modifier.minimumInteractiveComponentSize().testTag("open_app_stage_button"),
-            shape = RoundedCornerShape(14.dp),
-          ) {
-            Icon(imageVector = Icons.Rounded.Apps, contentDescription = "Open App Stage")
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Apps")
-          }
+          Icon(
+            imageVector =
+              if (displayState.isProjectionRunning) Icons.Rounded.StopCircle
+              else Icons.Rounded.PlayCircle,
+            contentDescription = null,
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = if (displayState.isProjectionRunning) "Stop Virtual Stage" else "Start Virtual Stage",
+            style = MaterialTheme.typography.labelLarge,
+          )
         }
       }
     }
@@ -489,7 +471,7 @@ private fun VirtualNavDeckCard(
         ) {
           Icon(Icons.Rounded.Layers, contentDescription = "Recents")
           Spacer(Modifier.width(6.dp))
-          Text("Apps")
+          Text("Recents")
         }
       }
 
@@ -585,18 +567,6 @@ private fun ReadinessChecklistCard(
           actionLabel = "Grant",
           testTag = "readiness_notifications",
           onClick = onRequestNotificationPermission,
-        )
-      }
-
-      if (!hasAudioCapturePermission) {
-        ChecklistRow(
-          icon = Icons.Rounded.BluetoothAudio,
-          title = "Live App Audio Meter (Optional)",
-          subtitle = "Enables real-time AudioPlaybackCapture telemetry",
-          isReady = false,
-          actionLabel = "Grant",
-          testTag = "readiness_audio_capture",
-          onClick = onRequestAudioCapturePermission,
         )
       }
     }

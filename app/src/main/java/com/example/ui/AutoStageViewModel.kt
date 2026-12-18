@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.car.app.connection.CarConnection
 import androidx.core.content.ContextCompat
@@ -48,15 +50,8 @@ import kotlinx.coroutines.launch
 
 enum class AppTab(val label: String) {
   COCKPIT("Cockpit"),
-  APPS("App Stage"),
   MEDIA("Media Deck"),
   SETTINGS("BT & Stage"),
-}
-
-enum class AppFilter(val label: String) {
-  ALL("All Apps"),
-  PINNED("Pinned"),
-  NON_AUTO("Non-Auto Apps"),
 }
 
 data class MediaPlayerUiState(
@@ -90,31 +85,6 @@ class AutoStageViewModel(application: Application) : AndroidViewModel(applicatio
   private val _selectedTab = MutableStateFlow(AppTab.COCKPIT)
   val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
-  private val _searchQuery = MutableStateFlow("")
-  val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
-
-  private val _appFilter = MutableStateFlow(AppFilter.ALL)
-  val appFilter: StateFlow<AppFilter> = _appFilter.asStateFlow()
-
-  private val _allApps = MutableStateFlow<List<PhoneAppInfo>>(emptyList())
-  val filteredApps: StateFlow<List<PhoneAppInfo>> =
-    combine(_allApps, _searchQuery, _appFilter) { apps, query, filter ->
-        apps
-          .filter { app ->
-            when (filter) {
-              AppFilter.ALL -> true
-              AppFilter.PINNED -> app.isPinned
-              AppFilter.NON_AUTO -> !app.hasNativeCarSupport
-            }
-          }
-          .filter { app ->
-            query.isBlank() ||
-              app.label.contains(query, ignoreCase = true) ||
-              app.packageName.contains(query, ignoreCase = true)
-          }
-      }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
   private val _mediaUiState = MutableStateFlow(MediaPlayerUiState())
   val mediaUiState: StateFlow<MediaPlayerUiState> = _mediaUiState.asStateFlow()
 
@@ -122,7 +92,8 @@ class AutoStageViewModel(application: Application) : AndroidViewModel(applicatio
   val mediaControllerFlow: StateFlow<MediaController?> = _mediaControllerFlow.asStateFlow()
 
   private var controllerFuture: ListenableFuture<MediaController>? = null
-  private val carConnection = CarConnection(context)
+  private var carConnection: CarConnection? = null
+  private var isObservingCarConnection = false
   private val carConnectionObserver =
     Observer<Int> { connectionType ->
       val (connected, label) =
@@ -136,16 +107,16 @@ class AutoStageViewModel(application: Application) : AndroidViewModel(applicatio
 
   init {
     btRouter.startMonitoring()
-    carConnection.type.observeForever(carConnectionObserver)
+    ensureCarConnectionObserver()
     connectMediaController()
     refreshSystemStatuses()
 
     viewModelScope.launch {
       prefsRepo.preferencesFlow.collectLatest { prefs ->
         VirtualStageBus.setDisplayPreset(prefs.displayPreset)
+        VirtualStageBus.setForceLandscapeWhileMirroring(prefs.forceLandscapeWhileMirroring)
         btRouter.setAudioFocusLock(prefs.audioFocusLock)
         val apps = appsRepo.loadLaunchableApps(prefs.pinnedPackages)
-        _allApps.value = apps
         VirtualStageBus.updateInstalledApps(apps)
       }
     }
@@ -170,29 +141,38 @@ class AutoStageViewModel(application: Application) : AndroidViewModel(applicatio
     _selectedTab.value = tab
   }
 
-  fun updateSearchQuery(query: String) {
-    _searchQuery.value = query
-  }
-
-  fun setAppFilter(filter: AppFilter) {
-    _appFilter.value = filter
-  }
-
   fun refreshSystemStatuses() {
+    ensureCarConnectionObserver()
     btRouter.refreshState()
     VirtualStageBus.setAccessibilityActive(VirtualTouchAccessibilityService.isServiceEnabled(context))
   }
 
-  fun refreshInstalledApps() {
-    viewModelScope.launch {
-      val apps = appsRepo.loadLaunchableApps(preferences.value.pinnedPackages)
-      _allApps.value = apps
-      VirtualStageBus.updateInstalledApps(apps)
+  private fun ensureCarConnectionObserver() {
+    if (isObservingCarConnection) return
+    if (!isCarConnectionProviderAvailable()) {
+      VirtualStageBus.updateCarConnection(false, "Standby (Connect USB or Wireless AA)")
+      return
     }
+    val connection = carConnection ?: CarConnection(context).also { carConnection = it }
+    connection.type.observeForever(carConnectionObserver)
+    isObservingCarConnection = true
   }
 
-  fun togglePinApp(packageName: String) {
-    viewModelScope.launch { prefsRepo.togglePinnedPackage(packageName) }
+  private fun isCarConnectionProviderAvailable(): Boolean {
+    val pm = context.packageManager
+    if (pm.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)) {
+      return true
+    }
+    val providerInfo =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.resolveContentProvider(
+          CAR_CONNECTION_AUTHORITY,
+          PackageManager.ComponentInfoFlags.of(0L),
+        )
+      } else {
+        @Suppress("DEPRECATION") pm.resolveContentProvider(CAR_CONNECTION_AUTHORITY, 0)
+      }
+    return providerInfo != null
   }
 
   fun setDisplayPreset(preset: DisplayPreset) {
@@ -207,8 +187,8 @@ class AutoStageViewModel(application: Application) : AndroidViewModel(applicatio
     viewModelScope.launch { prefsRepo.setAutoMirrorOnLaunch(enabled) }
   }
 
-  fun setShowFloatingCarNav(enabled: Boolean) {
-    viewModelScope.launch { prefsRepo.setShowFloatingCarNav(enabled) }
+  fun setForceLandscapeWhileMirroring(enabled: Boolean) {
+    viewModelScope.launch { prefsRepo.setForceLandscapeWhileMirroring(enabled) }
   }
 
   fun setStageMode(mode: CarStageMode) {
@@ -220,28 +200,17 @@ class AutoStageViewModel(application: Application) : AndroidViewModel(applicatio
     return mgr.createScreenCaptureIntent()
   }
 
-  fun startProjection(resultCode: Int, data: Intent) {
-    VirtualMirrorService.start(context, resultCode, data)
+  fun startProjection(
+    resultCode: Int,
+    data: Intent,
+    launchPackage: String? = null,
+    launchLabel: String? = null,
+  ) {
+    VirtualMirrorService.start(context, resultCode, data, launchPackage, launchLabel)
   }
 
   fun stopProjection() {
     VirtualMirrorService.stop(context)
-  }
-
-  fun launchPhoneApp(app: PhoneAppInfo, requestProjectionIfNeeded: () -> Unit) {
-    val state = displayState.value
-    if (!state.isProjectionRunning && preferences.value.autoMirrorOnAppLaunch) {
-      VirtualStageBus.setActiveApp(app.packageName, app.label)
-      requestProjectionIfNeeded()
-      return
-    }
-    AppLaunchHelper.launchAppForVirtualStage(context, app.packageName, app.label)
-    VirtualStageBus.emitCommand(StageCommand.SetStageMode(CarStageMode.LIVE_MIRROR))
-  }
-
-  fun launchPendingOrDirect(appPackage: String, appLabel: String) {
-    AppLaunchHelper.launchAppForVirtualStage(context, appPackage, appLabel)
-    VirtualStageBus.emitCommand(StageCommand.SetStageMode(CarStageMode.LIVE_MIRROR))
   }
 
   fun dispatchVirtualBack() {
@@ -417,10 +386,17 @@ class AutoStageViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   override fun onCleared() {
-    carConnection.type.removeObserver(carConnectionObserver)
+    if (isObservingCarConnection) {
+      carConnection?.type?.removeObserver(carConnectionObserver)
+      isObservingCarConnection = false
+    }
     btRouter.stopMonitoring()
     controllerFuture?.let { MediaController.releaseFuture(it) }
     controllerFuture = null
     super.onCleared()
+  }
+
+  companion object {
+    private const val CAR_CONNECTION_AUTHORITY = "androidx.car.app.connection"
   }
 }

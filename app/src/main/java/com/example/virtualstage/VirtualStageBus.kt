@@ -52,6 +52,8 @@ object VirtualStageBus {
     private set
 
   @Volatile var onCarSurfaceChanged: ((Surface?, Int, Int, Int) -> Unit)? = null
+  @Volatile var onDetachMirrorSurface: (() -> Unit)? = null
+  @Volatile var onOrientationSyncNeeded: (() -> Unit)? = null
 
   fun updateCarConnection(connected: Boolean, label: String) {
     _displayState.update { it.copy(isCarConnected = connected, carConnectionLabel = label) }
@@ -70,6 +72,10 @@ object VirtualStageBus {
     onCarSurfaceChanged?.invoke(surface, width, height, dpi)
   }
 
+  fun notifyDetachMirrorSurface() {
+    onDetachMirrorSurface?.invoke()
+  }
+
   fun setProjectionRunning(running: Boolean) {
     _displayState.update {
       it.copy(
@@ -77,6 +83,7 @@ object VirtualStageBus {
         stageMode = if (running) CarStageMode.LIVE_MIRROR else CarStageMode.VIRTUAL_DESKTOP,
       )
     }
+    onOrientationSyncNeeded?.invoke()
   }
 
   fun setAccessibilityActive(active: Boolean) {
@@ -85,6 +92,12 @@ object VirtualStageBus {
 
   fun setStageMode(mode: CarStageMode) {
     _displayState.update { it.copy(stageMode = mode) }
+    onOrientationSyncNeeded?.invoke()
+  }
+
+  fun setForceLandscapeWhileMirroring(enabled: Boolean) {
+    _displayState.update { it.copy(forceLandscapeWhileMirroring = enabled) }
+    onOrientationSyncNeeded?.invoke()
   }
 
   fun setActiveApp(packageName: String?, label: String?) {

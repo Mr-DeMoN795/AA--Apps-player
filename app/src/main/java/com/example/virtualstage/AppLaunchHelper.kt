@@ -13,21 +13,27 @@ object AppLaunchHelper {
     label: String,
     targetDisplayId: Int? = null,
   ): Boolean {
-    val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+    val launchContext = VirtualTouchAccessibilityService.instance ?: context
+    val launchIntent =
+      launchContext.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+    launchIntent.addFlags(
+      Intent.FLAG_ACTIVITY_NEW_TASK or
+        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+    )
 
     return try {
       if (targetDisplayId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val options = ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId)
-        context.startActivity(launchIntent, options.toBundle())
+        launchContext.startActivity(launchIntent, options.toBundle())
       } else {
-        context.startActivity(launchIntent)
+        launchContext.startActivity(launchIntent)
       }
       VirtualStageBus.setActiveApp(packageName, label)
       true
     } catch (_: Exception) {
       try {
-        context.startActivity(launchIntent)
+        launchContext.startActivity(launchIntent)
         VirtualStageBus.setActiveApp(packageName, label)
         true
       } catch (_: Exception) {

@@ -8,10 +8,52 @@ enum class DisplayPreset(
   val height: Int,
   val densityDpi: Int,
 ) {
-  AUTO_ADAPTIVE("Auto Match", 1280, 720, 200),
-  CAR_WIDESCREEN("Widescreen 16:9", 1280, 720, 213),
+  AUTO_ADAPTIVE("Auto Match HD", 1920, 1080, 240),
+  CAR_WIDESCREEN("HD 720p", 1280, 720, 213),
   CAR_ULTRAWIDE("Ultrawide 21:9", 1680, 720, 220),
-  CRISP_HD("Crisp 1080p", 1920, 1080, 280),
+  CRISP_HD("Crisp 1440p", 2560, 1440, 320);
+
+  fun resolveTargetSize(viewWidth: Int, viewHeight: Int, fallbackDpi: Int): Triple<Int, Int, Int> {
+    val safeViewW = viewWidth.coerceAtLeast(320)
+    val safeViewH = viewHeight.coerceAtLeast(240)
+    val aspect = (safeViewW.toFloat() / safeViewH.toFloat()).coerceIn(0.5f, 4.0f)
+
+    var targetW: Int
+    var targetH: Int
+    when (this) {
+      CAR_WIDESCREEN -> {
+        targetH = maxOf(720, safeViewH)
+        targetW = (targetH * aspect).toInt()
+      }
+      CAR_ULTRAWIDE -> {
+        targetW = maxOf(1680, safeViewW)
+        targetH = (targetW / aspect).toInt()
+      }
+      AUTO_ADAPTIVE -> {
+        targetH = maxOf(1080, safeViewH)
+        targetW = (targetH * aspect).toInt()
+      }
+      CRISP_HD -> {
+        targetH = maxOf(1440, safeViewH)
+        targetW = (targetH * aspect).toInt()
+      }
+    }
+
+    if (targetW > 2560) {
+      targetW = 2560
+      targetH = (2560f / aspect).toInt()
+    }
+    if (targetH > 1440) {
+      targetH = 1440
+      targetW = (1440f * aspect).toInt()
+    }
+
+    // Align to even pixel counts for hardware scaler / buffer compatibility.
+    val alignedW = (targetW.coerceIn(480, 2560)) and 1.inv()
+    val alignedH = (targetH.coerceIn(360, 1440)) and 1.inv()
+    val targetDpi = maxOf(densityDpi, fallbackDpi).coerceIn(160, 420)
+    return Triple(alignedW, alignedH, targetDpi)
+  }
 }
 
 enum class CarStageMode(val label: String) {
@@ -38,7 +80,7 @@ data class BluetoothRouteState(
   val channelCount: Int = 2,
   val currentVolume: Int = 0,
   val maxVolume: Int = 15,
-  val isAudioFocusLocked: Boolean = true,
+  val isAudioFocusLocked: Boolean = false,
   val hasBluetoothPermission: Boolean = false,
 )
 
@@ -52,6 +94,7 @@ data class VirtualDisplayState(
   val isProjectionRunning: Boolean = false,
   val isAccessibilityActive: Boolean = false,
   val stageMode: CarStageMode = CarStageMode.VIRTUAL_DESKTOP,
+  val forceLandscapeWhileMirroring: Boolean = true,
   val activeAppPackage: String? = null,
   val activeAppLabel: String? = null,
   val audioLevelDb: Float = 0f,
